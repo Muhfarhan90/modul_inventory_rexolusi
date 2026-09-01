@@ -11,11 +11,14 @@ app/
 │   │   ├── ProductController.php
 │   │   └── StockController.php
 │   ├── Requests/
+│   │   ├── ProductListRequest.php
 │   │   ├── StockReportRequest.php
+│   │   ├── StockSummaryRequest.php
 │   │   ├── StoreStockRequest.php
 │   │   └── TransferStockRequest.php
 │   └── Resources/
 │       ├── ProductStockResource.php
+│       ├── ProductSummaryResource.php
 │       └── StockMovementResource.php
 ├── Models/
 │   ├── Product.php
@@ -29,6 +32,7 @@ database/
 │   ├── create_products_table.php
 │   ├── create_warehouses_table.php
 │   └── create_stock_ledgers_table.php
+│   └── add_min_stock_to_products_table.php
 └── seeders/
     └── DatabaseSeeder.php
 ```
@@ -108,6 +112,14 @@ Penjelasan sintaks:
 - `->unique()` membuat SKU tidak boleh sama untuk dua produk.
 - `$table->string('unit')` menyimpan satuan, misalnya `pcs`, `kg`, atau `liter`. Ini bukan jumlah stok.
 - `$table->timestamps()` menambah `created_at` dan `updated_at`.
+
+Migration tambahan `add_min_stock_to_products_table` menambahkan:
+
+```php
+$table->unsignedInteger('min_stock')->default(0);
+```
+
+`min_stock` menyimpan batas stok minimum milik produk. Nilai `0` berarti produk tidak akan dianggap low stock selama stoknya tidak negatif.
 
 Setiap file migration memakai pola berikut:
 
@@ -292,6 +304,7 @@ Route::post('stock/in', [StockController::class, 'stockIn']);
 Route::post('stock/out', [StockController::class, 'stockOut']);
 Route::post('stock/transfer', [StockController::class, 'transfer']);
 Route::get('stock/report', [StockController::class, 'report']);
+Route::get('stock/summary', [StockController::class, 'summary']);
 ```
 
 Route di `api.php` otomatis diberi prefix `/api` oleh Laravel.
@@ -303,18 +316,21 @@ Route di `api.php` otomatis diberi prefix `/api` oleh Laravel.
 | POST | `/api/stock/out` | `StockController@stockOut` | Kurangi stok jika tersedia. |
 | POST | `/api/stock/transfer` | `StockController@transfer` | Transfer atomik antar gudang. |
 | GET | `/api/stock/report` | `StockController@report` | Saldo dan riwayat product pada gudang tertentu. |
+| GET | `/api/stock/summary` | `StockController@summary` | Total stok semua gudang per produk. |
 
 Sintaks `[ProductController::class, 'index']` berarti Laravel akan memanggil method `index()` pada class `ProductController`. `Route::get()` hanya menerima HTTP GET, sedangkan `Route::post()` hanya menerima HTTP POST; pembatasan ini mencegah endpoint dipanggil dengan method yang salah.
 
 ## 6. Form Request dan validasi
 
-Tiga file request dipakai:
+Lima file request dipakai:
 
 | File | Digunakan oleh | Validasi utama |
 |---|---|---|
 | `StoreStockRequest` | `stock/in` dan `stock/out` | product, gudang, quantity. |
 | `TransferStockRequest` | `stock/transfer` | produk, asal, tujuan, quantity. |
 | `StockReportRequest` | `stock/report` | product dan gudang. |
+| `ProductListRequest` | `products` | filter gudang opsional. |
+| `StockSummaryRequest` | `stock/summary` | filter `low_stock` opsional. |
 
 Contoh aturan:
 
@@ -985,3 +1001,145 @@ SELECT * FROM warehouses WHERE id IN (?, ...);
 ### 14.8 Query tulis pada seeder
 
 Seeder memakai `Model::create()` dalam `foreach`, sehingga saat `php artisan migrate --seed` dijalankan, database menerima 15 query `INSERT`: 3 produk, 2 gudang, dan 10 ledger. Seeder tidak memakai query baca untuk mencari ID karena object hasil `create()` langsung menyediakan `$model->id`.
+
+## 15. Multi-warehouse dan low stock
+
+### 15.1 Global scope gudang pada `StockLedger`
+
+`StockLedger` memiliki global scope berikut:
+
+```php
+protected static function booted(): void
+{
+    static::addGlobalScope('warehouse', function (Builder $query): void {
+        if (request()->filled('warehouse_id')) {
+            $query->where('stock_ledgers.warehouse_id', request()->integer('warehouse_id'));
+        }
+    });
+}
+```
+
+`booted()` dijalankan Laravel saat model disiapkan. `addGlobalScope('warehouse', ...)` menambahkan kondisi `WHERE stock_ledgers.warehouse_id = ?` ke setiap query Eloquent `StockLedger`, tetapi hanya jika request membawa `warehouse_id`.
+
+Contoh:
+
+```http
+GET /api/products?warehouse_id=1
+```
+
+`ProductListRequest` memvalidasi bahwa `warehouse_id` adalah ID gudang yang ada. Setelah itu, query eager loading `stockLedgers` pada `ProductController` otomatis hanya mengambil ledger gudang 1. Respons produk tetap sama, tetapi setiap `stocks` hanya berisi gudang yang dipilih.
+
+Scope ini tidak memengaruhi transfer karena endpoint transfer memakai `source_warehouse_id` dan `destination_warehouse_id`, bukan `warehouse_id`. Scope juga tidak memengaruhi summary karena summary memakai `Product::query()` dengan `LEFT JOIN`, sehingga memang menghitung seluruh gudang.
+
+Jika kelak perlu mengambil semua ledger walaupun request memiliki `warehouse_id`, scope dapat dimatikan secara eksplisit pada query tertentu:
+
+```php
+StockLedger::withoutGlobalScope('warehouse')->get();
+```
+
+Jangan memakai `withoutGlobalScope()` pada report atau operasi stok tanpa alasan jelas, karena dapat membuat data dari gudang lain ikut terbaca.
+
+### 15.2 Kolom `min_stock`
+
+Migration `add_min_stock_to_products_table` menambahkan:
+
+```php
+$table->unsignedInteger('min_stock')->default(0);
+```
+
+`unsignedInteger()` dipakai karena batas minimal stok tidak masuk akal bila negatif. `default(0)` membuat produk lama tetap valid setelah migration dan berarti low stock tidak aktif sampai nilai minimum diatur. Kolom ini dimasukkan ke `$fillable` agar dapat diisi ketika produk dibuat atau diperbarui.
+
+Contoh data seeder:
+
+| Produk | Total stok dari seeder | `min_stock` | Low stock? |
+|---|---:|---:|---|
+| Keyboard Mechanical | 90 | 100 | Ya |
+| Mouse Wireless | 65 | 50 | Tidak |
+| Monitor LED 24 Inch | 75 | 80 | Ya |
+
+### 15.3 `GET /api/stock/summary`
+
+Route baru:
+
+```php
+Route::get('stock/summary', [StockController::class, 'summary']);
+```
+
+Endpoint ini mengembalikan satu ringkasan untuk setiap produk dengan total stok dari semua gudang. Filter opsional:
+
+```http
+GET /api/stock/summary?low_stock=true
+```
+
+`StockSummaryRequest` memvalidasi `low_stock` sebagai boolean. `$request->boolean('low_stock')` mengubah nilai request seperti `true`, `false`, `1`, dan `0` menjadi boolean PHP sebelum dipakai service.
+
+Query summary berada di `InventoryService` karena menghitung konsep inventory lintas gudang:
+
+```php
+Product::query()
+    ->leftJoin('stock_ledgers', 'products.id', '=', 'stock_ledgers.product_id')
+    ->select('products.id', 'products.name', 'products.sku', 'products.unit', 'products.min_stock')
+    ->selectRaw('COALESCE(SUM(CASE ... END), 0) as current_stock')
+    ->groupBy('products.id', 'products.name', 'products.sku', 'products.unit', 'products.min_stock')
+    ->when($lowStock, fn ($query) => $query->havingRaw('... < products.min_stock'))
+    ->orderBy('products.name')
+    ->get();
+```
+
+- `leftJoin()` memastikan produk tanpa ledger tetap muncul dengan saldo `0`; `join()` biasa akan menghilangkan produk tersebut.
+- `select()` memilih metadata produk dan `min_stock` yang diperlukan resource.
+- `COALESCE(SUM(...), 0)` menghasilkan `0`, bukan `NULL`, untuk produk tanpa ledger.
+- `groupBy()` wajib karena `SUM()` adalah agregasi dan PostgreSQL meminta semua kolom biasa pada `select()` ikut dikelompokkan.
+- `when($lowStock, ...)` hanya menambahkan `HAVING` ketika query parameter `low_stock=true` dikirim. `HAVING` dipakai, bukan `WHERE`, karena `current_stock` adalah hasil `SUM()`.
+- `orderBy('products.name')` membuat urutan respons stabil dan mudah dibaca.
+
+SQL konsepnya:
+
+```sql
+SELECT products.id, products.name, products.sku, products.unit, products.min_stock,
+       COALESCE(SUM(CASE
+           WHEN stock_ledgers.type = 'in' THEN stock_ledgers.quantity
+           WHEN stock_ledgers.type = 'out' THEN -stock_ledgers.quantity
+           WHEN stock_ledgers.type = 'transfer' THEN stock_ledgers.quantity
+           ELSE 0
+       END), 0) AS current_stock
+FROM products
+LEFT JOIN stock_ledgers ON products.id = stock_ledgers.product_id
+GROUP BY products.id, products.name, products.sku, products.unit, products.min_stock
+HAVING COALESCE(SUM(CASE ... END), 0) < products.min_stock
+ORDER BY products.name ASC;
+```
+
+Bagian `HAVING` hanya ada jika `low_stock=true`. Tanpa parameter itu, seluruh produk dikembalikan.
+
+`ProductSummaryResource` mengubah hasil menjadi:
+
+```json
+{
+  "id": 1,
+  "name": "Keyboard Mechanical",
+  "sku": "KB-001",
+  "unit": "pcs",
+  "current_stock": 90,
+  "min_stock": 100,
+  "low_stock": true
+}
+```
+
+`low_stock` bernilai `true` hanya jika `current_stock < min_stock`; stok yang sama persis dengan minimum belum dianggap low stock.
+
+### 15.4 Feature test transfer
+
+File `tests/Feature/StockTransferTest.php` memakai `RefreshDatabase`, sehingga setiap test memulai database SQLite in-memory yang bersih lalu menjalankan migration. Tiga skenario yang diuji:
+
+| Skenario | Yang diverifikasi |
+|---|---|
+| Transfer sukses | HTTP `201`, satu ledger transfer `-10` di asal, dan satu ledger `10` di tujuan. |
+| Stok asal tidak cukup | HTTP `422`, error pada `quantity`, dan tidak ada ledger transfer baru. |
+| Gudang tujuan tidak ditemukan | HTTP `422` dari `TransferStockRequest`, error pada `destination_warehouse_id`. |
+
+Jalankan hanya test tersebut dengan:
+
+```bash
+php artisan test tests/Feature/StockTransferTest.php
+```

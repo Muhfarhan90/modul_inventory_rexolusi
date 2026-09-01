@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StockReportRequest;
+use App\Http\Requests\StockSummaryRequest;
 use App\Http\Requests\StoreStockRequest;
 use App\Http\Requests\TransferStockRequest;
 use App\Http\Resources\StockMovementResource;
+use App\Http\Resources\ProductSummaryResource;
 use App\Services\InventoryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\ValidationException;
@@ -75,6 +77,16 @@ class StockController extends Controller
                 'warehouse_id' => $data['warehouse_id'],
                 'current_stock' => $report['current_stock'],
             ],
+        ]);
+    }
+
+    public function summary(StockSummaryRequest $request)
+    {
+        return ProductSummaryResource::collection(
+            $this->inventoryService->stockSummary($request->boolean('low_stock'))
+        )->additional([
+            'success' => true,
+            'message' => 'Ringkasan stok berhasil diambil.',
         ]);
     }
 

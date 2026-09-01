@@ -11,6 +11,7 @@ class Product extends Model
         'name',
         'sku',
         'unit',
+        'min_stock',
     ];
 
     public function stockLedgers(): HasMany

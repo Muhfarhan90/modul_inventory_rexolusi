@@ -3,12 +3,28 @@
 namespace App\Services;
 
 use App\Models\StockLedger;
+use App\Models\Product;
 use App\Models\Warehouse;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class InventoryService
 {
+    public function stockSummary(bool $lowStock): Collection
+    {
+        $stockTotal = "COALESCE(SUM(CASE WHEN stock_ledgers.type = 'in' THEN stock_ledgers.quantity WHEN stock_ledgers.type = 'out' THEN -stock_ledgers.quantity WHEN stock_ledgers.type = 'transfer' THEN stock_ledgers.quantity ELSE 0 END), 0)";
+
+        return Product::query()
+            ->leftJoin('stock_ledgers', 'products.id', '=', 'stock_ledgers.product_id')
+            ->select('products.id', 'products.name', 'products.sku', 'products.unit', 'products.min_stock')
+            ->selectRaw("{$stockTotal} as current_stock")
+            ->groupBy('products.id', 'products.name', 'products.sku', 'products.unit', 'products.min_stock')
+            ->when($lowStock, fn ($query) => $query->havingRaw("{$stockTotal} < products.min_stock"))
+            ->orderBy('products.name')
+            ->get();
+    }
+
     public function stockIn(array $data): StockLedger
     {
         return StockLedger::create([...$data, 'type' => 'in'])->load(['product', 'warehouse']);

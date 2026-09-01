@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\ProductListRequest;
 use App\Http\Resources\ProductStockResource;
 use App\Models\Product;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -10,7 +11,7 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
 class ProductController extends Controller
 {
-    public function index(): AnonymousResourceCollection
+    public function index(ProductListRequest $request): AnonymousResourceCollection
     {
         $products = Product::query()
             ->with(['stockLedgers' => function (HasMany $query) {

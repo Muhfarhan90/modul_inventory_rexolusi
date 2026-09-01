@@ -18,9 +18,9 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $productData = [
-            'keyboard' => ['name' => 'Keyboard Mechanical', 'sku' => 'KB-001', 'unit' => 'pcs'],
-            'mouse' => ['name' => 'Mouse Wireless', 'sku' => 'MS-001', 'unit' => 'pcs'],
-            'monitor' => ['name' => 'Monitor LED 24 Inch', 'sku' => 'MN-001', 'unit' => 'pcs'],
+            'keyboard' => ['name' => 'Keyboard Mechanical', 'sku' => 'KB-001', 'unit' => 'pcs', 'min_stock' => 100],
+            'mouse' => ['name' => 'Mouse Wireless', 'sku' => 'MS-001', 'unit' => 'pcs', 'min_stock' => 50],
+            'monitor' => ['name' => 'Monitor LED 24 Inch', 'sku' => 'MN-001', 'unit' => 'pcs', 'min_stock' => 80],
         ];
 
         $products = [];
